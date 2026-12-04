@@ -1,6 +1,6 @@
 # GPUI and Electron desktop benchmark
 
-This repository compares startup, memory, input response, and frame delivery for a Rust GPUI release binary and an Electron application loading local HTML. Each hosted OS runs both UIs sequentially on the same VM. See the benchmark report for the measured results.
+This repository compares startup, memory, input response, and frame delivery for a Rust GPUI release binary and an Electron application loading local HTML. Each hosted OS runs both UIs sequentially on the same VM. [Read the measured results and GPU findings](BENCHMARK.md).
 
 ## Workloads
 
