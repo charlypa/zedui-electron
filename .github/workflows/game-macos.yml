@@ -1,0 +1,72 @@
+name: Apple silicon Brick Breaker recheck
+
+on:
+  push:
+    branches: ['everyday/brick-breaker-macos']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  record:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      BENCH_DEDICATED_DESKTOP: '1'
+      TIMED_RUN: '47309955606'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify matching app sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TIMED_RUN" --jq .head_sha)
+          git fetch --depth=1 origin "$sha"
+          git diff --exit-code "$sha" HEAD -- native electron
+          artifact="breakout-executable-macos-15-1"
+          for attempt in {1..60}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TIMED_RUN/artifacts" --jq '.artifacts[].name' | grep -Fxq "$artifact"; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+      - uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.TIMED_RUN }}
+          pattern: breakout-executable-macos-15-*
+          merge-multiple: true
+          path: saved-binary
+      - name: Prepare the game and recorder
+        shell: bash
+        run: |
+          binary=breakout
+          if [[ "$RUNNER_OS" == Windows ]]; then binary=breakout.exe; fi
+          mkdir -p native/target/release
+          tar -xzf saved-binary/breakout.tar.gz -C native/target/release "$binary"
+          chmod +x "native/target/release/$binary"
+          npm ci --prefix electron --no-audit --no-fund
+          node electron/node_modules/electron/install.js
+          python -m pip install psutil==7.1.3 pynput==1.8.1 mss==10.1.0 numpy==2.2.6 imageio-ffmpeg==0.6.0 pillow
+      - name: Record runner hardware and software
+        run: |
+          mkdir -p mac-recheck
+          sw_vers > mac-recheck/environment.txt
+          system_profiler SPDisplaysDataType >> mac-recheck/environment.txt
+          sysctl -n machdep.cpu.brand_string >> mac-recheck/environment.txt
+      - name: Run five fresh paired replays
+        run: python bench/game.py --output mac-recheck --trials 5
+      - name: Count ball positions in three separate desktop replays
+        run: python bench/game_visible.py --output mac-recheck/visible.json --trials 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apple-silicon-game-recheck
+          path: mac-recheck/

@@ -1,4 +1,4 @@
-"""Count desktop-observed ball updates during separate Brick Breaker replays on Linux/X11."""
+"""Count desktop-observed ball updates during separate Brick Breaker replays on Linux/X11 or macOS."""
 import argparse
 import hashlib
 import json
@@ -15,7 +15,10 @@ import time
 
 import mss
 import numpy as np
-from Xlib import X, display, error
+import sys
+
+if sys.platform != "darwin":
+    from Xlib import X, display, error
 
 from game import EXPECTED_STATE, game_command, game_env
 from run import CLOCK
@@ -27,6 +30,16 @@ TOP = 130
 
 
 def client_origin(conn, pid):
+    if sys.platform == "darwin":
+        import Quartz
+        windows = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0) or []
+        for item in windows:
+            if int(item.get(Quartz.kCGWindowOwnerPID, 0)) != pid or int(item.get(Quartz.kCGWindowLayer, -1)) != 0:
+                continue
+            box = item[Quartz.kCGWindowBounds]
+            if round(box["Width"]) == 640 and 480 <= box["Height"] <= 540:
+                return round(box["X"]), round(box["Y"] + box["Height"] - 480)
+        return None
     root = conn.screen().root
     ids = root.get_full_property(conn.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
     if not ids:
@@ -151,7 +164,7 @@ def observe(app, trial, profile, hz, conn, screen):
                 calibration = screen.grab({"left": origin[0] + 320, "top": origin[1] + 365,
                                            "width": 1, "height": 1})
                 b, g, r = calibration.raw[:3]
-                if max(abs(a - v) for a, v in zip((r, g, b), (250, 204, 21))) <= 8:
+                if r >= 215 and g >= 155 and b < 100 and r > g:
                     gold = r * 65536 + g * 256 + b
                     region = {"left": origin[0], "top": origin[1] + TOP,
                               "width": 640, "height": 480 - TOP}
@@ -194,12 +207,12 @@ def main():
     opts.output.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "system": platform.platform(), "display": os.getenv("DISPLAY"), "target_poll_hz": opts.hz,
-        "source": "MSS X11 root-window capture of the PID- and title-verified 640x480 game client",
+        "source": "MSS desktop capture of the PID- and geometry-verified 640x480 game client",
         "method": "Poll the playfield below y=130. Locate the solid gold ball interior by calibrated color, area and bounding box. Count successive center changes between GAME active and GAME done. Divide by marker wall time.",
         "scope": "Instrumented desktop observations; sampling, compositing and window teardown can hide transitions. Observed updates/s is a lower-bound estimate, independent of physical monitor scanout.",
         "trials": [],
     }
-    conn = display.Display()
+    conn = None if sys.platform == "darwin" else display.Display()
     expected = None
     try:
         with mss.mss() as screen, tempfile.TemporaryDirectory(prefix="visible-game-") as tmp:
@@ -221,7 +234,8 @@ def main():
                                       for k in ("observed_transitions", "observed_updates_per_s",
                                                 "callback_hz_instrumented", "poll_interval_p95_ms")}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
         opts.output.write_text(json.dumps(record, indent=2) + "\n")
 
 
