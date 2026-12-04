@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'">
+  <title>UI Benchmark</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; height: 100vh; overflow: hidden; display: flex; flex-direction: column; background: #19212b; color: #e6edf3; font: 14px system-ui, sans-serif; }
+    h1 { margin: 0; flex: none; height: 40px; font: inherit; }
+    ul { margin: 0; padding: 0; overflow: hidden; list-style: none; }
+    li { height: 24px; }
+    .selected { background: #335c83; }
+  </style>
+  <script defer src="board.js"></script>
+</head>
+<body>
+  <h1>Task board</h1>
+  <ul></ul>
+</body>
+</html>

@@ -1,0 +1,141 @@
+name: Desktop UI benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'benchmark/**'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure on ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install X11, desktop and graphics dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-dev cmake pkg-config libssl-dev libfontconfig1-dev \
+            libasound2-dev libglib2.0-dev libwayland-dev libx11-xcb-dev \
+            libxcb-xkb-dev libxkbcommon-x11-dev libxkbcommon-dev libxkbfile-dev \
+            libvulkan-dev mesa-vulkan-drivers vulkan-tools \
+            libgtk-3-0t64 libnss3 libgbm1 libatk-bridge2.0-0t64 \
+            xvfb xauth dbus-x11 openbox x11-xserver-utils fonts-dejavu-core
+
+      - name: Locate Windows SDK shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $fxc = Get-ChildItem "$sdk\*\x64\fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw "Missing Windows SDK fxc.exe" }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Check macOS Metal toolchain
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
+
+      - name: Install measurement dependencies
+        run: python -m pip install psutil==7.1.3 pynput==1.8.1
+
+      - name: Install Electron
+        run: |
+          npm ci --prefix electron --no-audit --no-fund
+          node electron/node_modules/electron/install.js
+
+      - name: Set up Rust
+        run: rustup update stable --no-self-update
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: gpui-release-${{ matrix.image }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock', 'native/Cargo.toml') }}
+
+      - name: Build GPUI release
+        shell: bash
+        run: |
+          if [[ -f native/Cargo.lock ]]; then
+            cargo +stable build --locked --release --manifest-path native/Cargo.toml
+          else
+            cargo +stable build --release --manifest-path native/Cargo.toml
+          fi
+
+      - name: Record software and runner image
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p results
+          {
+            echo "Runner ${{ matrix.image }} ${{ runner.arch }}"
+            echo "Image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            echo "Commit $GITHUB_SHA"
+            rustc +stable --version
+            node --version
+            python --version
+            npm list --prefix electron electron --depth=0
+          } > results/environment.txt
+
+      - name: Measure both apps on the X11 desktop
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          ZED_ALLOW_EMULATED_GPU: '1'
+        run: |
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- bash -eu -o pipefail -c '
+            unset WAYLAND_DISPLAY
+            openbox > "$RUNNER_TEMP/openbox.log" 2>&1 &
+            for i in {1..40}; do
+              if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
+              sleep 0.1
+            done
+            xrandr --current > results/display.txt
+            vulkaninfo --summary >> results/display.txt 2>&1 || true
+            python bench/run.py --output results --trials 7
+          '
+
+      - name: Measure both apps on the Windows desktop
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate | Format-List | Out-File results/display.txt
+          python bench/run.py --output results --trials 7
+
+      - name: Measure both apps on the macOS desktop
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          system_profiler SPDisplaysDataType > results/display.txt
+          python bench/run.py --output results --trials 7
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-${{ matrix.image }}-${{ github.run_attempt }}
+          path: results/
+          if-no-files-found: warn
