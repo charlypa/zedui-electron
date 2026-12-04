@@ -91,10 +91,14 @@ impl Dashboard {
         let main = if self.virtualized {
             let data = self.rows.clone();
             let count = data.borrow().len();
-            main.child(
-                uniform_list("dashboard-rows", count, move |range, _, _| {
+            main.pb(px(0.0)).child(
+                uniform_list("dashboard-rows", count, move |range, window, _| {
                     let rows = data.borrow();
-                    range.map(|index| row(index, &rows[index])).collect()
+                    // Uniform-list rows lay out as roots. Match the table header's content width.
+                    let width = window.viewport_size().width - px(160.0 + 2.0 * 16.0);
+                    range
+                        .map(|index| row(index, &rows[index]).w(width))
+                        .collect()
                 })
                 .flex_1()
                 .w_full(),
