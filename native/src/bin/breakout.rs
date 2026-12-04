@@ -8,6 +8,7 @@ use gpui::{
 };
 use serde_json::json;
 use std::{
+    collections::VecDeque,
     env,
     io::{self, Write},
     time::{Duration, Instant},
@@ -151,6 +152,56 @@ impl Board {
     }
 }
 
+#[derive(Default)]
+struct FrameLog {
+    times: VecDeque<Instant>,
+    last_readout: Option<Instant>,
+    fps: Option<f64>,
+}
+
+impl FrameLog {
+    fn record(&mut self, now: Instant) {
+        self.times.push_back(now);
+        while self
+            .times
+            .front()
+            .is_some_and(|t| now - *t > Duration::from_secs(10))
+        {
+            self.times.pop_front();
+        }
+        if self
+            .last_readout
+            .is_some_and(|t| now - t < Duration::from_millis(250))
+        {
+            return;
+        }
+        self.last_readout = Some(now);
+        let start = self.times.partition_point(|t| now - *t > Duration::from_millis(500));
+        let elapsed = (now - self.times[start]).as_secs_f64();
+        let count = self.times.len() - start - 1;
+        self.fps = (elapsed > 0.).then(|| count as f64 / elapsed);
+    }
+
+    fn dump(&self) -> Option<String> {
+        let elapsed_ms = (*self.times.back()? - *self.times.front()?).as_secs_f64() * 1000.;
+        if elapsed_ms <= 0. {
+            return None;
+        }
+        let frames: Vec<_> = self
+            .times
+            .iter()
+            .zip(self.times.iter().skip(1))
+            .map(|(a, b)| (*b - *a).as_secs_f64() * 1000.)
+            .collect();
+        Some(
+            json!({"source": "gpui", "metric": "game_updates",
+            "average_updates_per_s": 1000. * frames.len() as f64 / elapsed_ms,
+            "duration_ms": elapsed_ms, "frames_ms": frames})
+            .to_string(),
+        )
+    }
+}
+
 struct Game {
     board: Board,
     focus: FocusHandle,
@@ -162,6 +213,7 @@ struct Game {
     callback_pending: bool,
     previous: Option<Instant>,
     intervals: Vec<f64>,
+    live_frames: FrameLog,
 }
 
 impl Game {
@@ -179,6 +231,7 @@ impl Game {
             callback_pending: false,
             previous: None,
             intervals: Vec::with_capacity(MEASURED),
+            live_frames: FrameLog::default(),
         }
     }
 
@@ -188,6 +241,28 @@ impl Game {
             "right" => self.right = down,
             _ => {}
         }
+    }
+
+    fn save_frames(&self, cx: &mut Context<Self>) {
+        let Some(report) = self.live_frames.dump() else {
+            return;
+        };
+        signal(&format!("frames {report}"));
+        let directory = env::current_dir().unwrap_or_else(|_| env::temp_dir());
+        let dialog = cx.prompt_for_new_path(&directory, Some("brick-breaker-gpui-frames.json"));
+        cx.background_executor()
+            .spawn(async move {
+                match dialog.await {
+                    Ok(Ok(Some(path))) => {
+                        if let Err(err) = std::fs::write(&path, report) {
+                            eprintln!("Could not write {}: {err}", path.display());
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    result => eprintln!("Could not open save dialog: {result:?}"),
+                }
+            })
+            .detach();
     }
 
     fn advance(&mut self, cx: &mut Context<Self>) {
@@ -228,6 +303,9 @@ impl Game {
             let now = Instant::now();
             game.update(app, |game, cx| {
                 game.callback_pending = false;
+                if !game.replay {
+                    game.live_frames.record(now);
+                }
                 if game.replay && game.board.steps >= WARMUP {
                     if let Some(previous) = game.previous.replace(now) {
                         game.intervals.push((now - previous).as_secs_f64() * 1000.);
@@ -260,9 +338,16 @@ impl Render for Game {
         div()
             .id("game")
             .track_focus(&self.focus)
-            .on_key_down(
-                cx.listener(|game, e: &KeyDownEvent, _, _| game.key(&e.keystroke.key, true)),
-            )
+            .on_key_down(cx.listener(|game, e: &KeyDownEvent, _, cx| {
+                game.key(&e.keystroke.key, true);
+                if !game.replay
+                    && e.keystroke.key == "f"
+                    && !e.is_held
+                    && e.keystroke.modifiers == Default::default()
+                {
+                    game.save_frames(cx);
+                }
+            }))
             .on_key_up(cx.listener(|game, e: &KeyUpEvent, _, _| game.key(&e.keystroke.key, false)))
             .relative()
             .size_full()
@@ -277,6 +362,22 @@ impl Render for Game {
                 .size_full(),
             )
             .child(hud(20., "Brick Breaker".into()))
+            .when(!self.replay, |view| {
+                let label = self
+                    .live_frames
+                    .fps
+                    .map_or_else(|| "— FPS ↓".into(), |fps| format!("{fps:.1} FPS ↓"));
+                view.child(
+                    div()
+                        .id("save-frames")
+                        .absolute()
+                        .left(px(179.))
+                        .top(px(8.))
+                        .cursor_pointer()
+                        .child(label)
+                        .on_click(cx.listener(|game, _, _, cx| game.save_frames(cx))),
+                )
+            })
             .child(hud(356., format!("Bricks: {}", board.bricks_hit)))
             .child(hud(490., format!("Misses: {}", board.misses)))
     }

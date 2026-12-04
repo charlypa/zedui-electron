@@ -57,10 +57,52 @@ if (!replay) {
   });
 }
 
+const fpsButton = document.querySelector('#fps');
+const updateTimes = [];
+let nextReadout = 0;
+
+function trackUpdate(now) {
+  updateTimes.push(now);
+  while (updateTimes[0] < now - 10000) updateTimes.shift();
+  if (now < nextReadout) return;
+  nextReadout = now + 250;
+  const start = updateTimes.findIndex(t => t >= now - 500);
+  const count = updateTimes.length - start - 1;
+  const elapsed = now - updateTimes[start];
+  fpsButton.textContent = (elapsed > 0 ? (1000 * count / elapsed).toFixed(1) : '—') + ' FPS ↓';
+}
+
+function saveFrameTimings() {
+  if (updateTimes.length < 2) return;
+  const frames = updateTimes.slice(1).map((t, i) => t - updateTimes[i]);
+  const elapsed = updateTimes.at(-1) - updateTimes[0];
+  if (elapsed <= 0) return;
+  const report = { source: window.gameBench ? 'electron' : 'browser', metric: 'game_updates',
+    average_updates_per_s: 1000 * frames.length / elapsed, duration_ms: elapsed, frames_ms: frames };
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'brick-breaker-' + report.source + '-frames.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+if (!replay) {
+  fpsButton.hidden = false;
+  fpsButton.addEventListener('click', saveFrameTimings);
+  window.addEventListener('keydown', event => {
+    if (event.key.toLowerCase() === 'f' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      saveFrameTimings();
+    }
+  });
+}
+
 const intervals = [];
 let previous;
 function tick() {
   const now = performance.now();
+  if (!replay) trackUpdate(now);
   const direction = pointerTarget === null
     ? Number(held.has('ArrowRight')) - Number(held.has('ArrowLeft'))
     : clamp((pointerTarget - game.paddleX) / 7, -1, 1);
