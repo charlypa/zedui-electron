@@ -83,7 +83,7 @@ def sample_tree(proc, start, samples):
                 cpu = max(0, used * 100 / (now - previous_time))
             samples.append(dict(t_s=now - start, rss_mib=memory, cpu_pct_one_core=cpu))
             previous = now, times
-        time.sleep(0.15)
+        time.sleep(0.25)
 
 
 def record(app, output, meta):
