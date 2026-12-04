@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [ubuntu-24.04, windows-2022, macos-15]
+        image: ${{ fromJSON(endsWith(github.ref_name, '-macos-only') && '["macos-15"]' || '["ubuntu-24.04","windows-2022","macos-15"]') }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 120
     env:

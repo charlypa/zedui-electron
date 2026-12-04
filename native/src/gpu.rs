@@ -34,7 +34,7 @@ pub fn report(window: &Window) -> Value {
     use std::ffi::CStr;
 
     let device = (|| {
-        let handle = window.window_handle().ok()?;
+        let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
             return None;
         };
