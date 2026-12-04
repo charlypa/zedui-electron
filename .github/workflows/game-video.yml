@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJSON(startsWith(github.event.head_commit.message, '[mac-retake]') && '["macos-15"]' || startsWith(github.event.head_commit.message, '[windows-retake]') && '["windows-2022"]' || '["macos-15","windows-2022","ubuntu-24.04"]' ) }}
+        image: ${{ fromJSON(startsWith(github.event.head_commit.message, '[mac-retake]') && '["macos-15"]' || startsWith(github.event.head_commit.message, '[windows-retake]') && '["windows-2022"]' || startsWith(github.event.head_commit.message, '[ubuntu-retake]') && '["ubuntu-24.04"]' || '["macos-15","windows-2022","ubuntu-24.04"]' ) }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 20
     env:

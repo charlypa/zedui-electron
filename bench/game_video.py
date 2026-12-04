@@ -52,6 +52,29 @@ def game_visible(bgra):
     return all(a < b for a, b in zip(rows, rows[1:]))
 
 
+def maximize_mapped_x11_window(pid):
+    # A window manager can ignore GPUI's initial maximize request before it maps the window.
+    from Xlib import X, display
+    from Xlib.protocol import event
+
+    conn = display.Display()
+    try:
+        root = conn.screen().root
+        clients = root.get_full_property(conn.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+        for wid in clients.value if clients else []:
+            window = conn.create_resource_object("window", int(wid))
+            owner = window.get_full_property(conn.intern_atom("_NET_WM_PID"), X.AnyPropertyType)
+            if owner is None or owner.value[0] != pid:
+                continue
+            request = event.ClientMessage(window=window, client_type=conn.intern_atom("_NET_WM_STATE"),
+                data=(32, [1, conn.intern_atom("_NET_WM_STATE_MAXIMIZED_VERT"),
+                           conn.intern_atom("_NET_WM_STATE_MAXIMIZED_HORZ"), 1, 0]))
+            root.send_event(request, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+            conn.sync()
+    finally:
+        conn.close()
+
+
 def read_events(proc, events):
     for raw in proc.stdout:
         stamp = CLOCK()
@@ -96,10 +119,17 @@ def capture(app, profile, temp, meta):
                     tag, _, data = text.partition(" ")
                     if tag in ("ready", "active", "done", "result"):
                         marks[tag] = stamp - start
+                    if tag == "ready" and sys.platform.startswith("linux") and app == "gpui":
+                        maximize_mapped_x11_window(proc.pid)
                     if tag == "result":
                         payload = json.loads(data)
                 playing = "active" in marks and "done" not in marks
                 visibly_playing = playing and game_visible(frame)
+                if playing and not visible and not meta.get("diagnostic_frame"):
+                    from PIL import Image
+                    preview = temp.with_name(f"{app}-layout.png")
+                    Image.fromarray(frame[:, :, [2, 1, 0]]).save(preview)
+                    meta["diagnostic_frame"] = preview.name
                 if visibly_playing:
                     visible += 1
                 if proc and proc.poll() is None and now >= sample_due:
