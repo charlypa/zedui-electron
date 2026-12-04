@@ -2036,7 +2036,9 @@ dependencies = [
  "gpui",
  "objc",
  "raw-window-handle",
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

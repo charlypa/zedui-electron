@@ -37,14 +37,20 @@ ipcMain.on('benchmark-marker', async (event, marker, payload) => {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  const shopping = process.env.BENCH_SCENE === 'shopping';
   window = new BrowserWindow({
-    title: 'UI Benchmark',
-    width: 960,
-    height: 720,
+    title: shopping ? 'Shopping list' : 'UI Benchmark',
+    width: shopping ? 560 : 960,
+    height: shopping ? 620 : 720,
     useContentSize: true,
-    backgroundColor: '#19212b',
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs') }
+    backgroundColor: shopping ? '#f7f6ef' : '#19212b',
+    webPreferences: { preload: path.join(__dirname, shopping ? 'shopping-preload.cjs' : 'preload.cjs') }
   });
+  if (shopping) {
+    require('./shopping-store.cjs').register(window, gpuDiagnostics);
+    window.loadFile(path.join(__dirname, 'shopping.html'));
+    return;
+  }
   const file = process.env.BENCH_SCENE === 'dashboard' ? 'dashboard.html' : 'board.html';
   window.loadFile(path.join(__dirname, file));
 });
