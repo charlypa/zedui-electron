@@ -1,0 +1,88 @@
+use gpui::{Div, SharedString, div, prelude::*, px, rgb};
+
+const HEADERS: [&str; 5] = ["ID", "Service", "Region", "Status", "Queue"];
+const REGIONS: [&str; 4] = ["US East", "US West", "Europe", "Asia"];
+const STATUS: [&str; 4] = ["Healthy", "Healthy", "Busy", "Idle"];
+const NAVIGATION: [&str; 12] = [
+    "Overview",
+    "Activity",
+    "Deployments",
+    "Services",
+    "Regions",
+    "Traffic",
+    "Queues",
+    "Incidents",
+    "Alerts",
+    "Members",
+    "Usage",
+    "Settings",
+];
+
+pub struct Dashboard {
+    rows: Vec<[SharedString; 5]>,
+    tick: usize,
+}
+
+impl Dashboard {
+    pub fn new() -> Self {
+        let rows = (0..100)
+            .map(|index| {
+                [
+                    format!("S{:03}", index + 1).into(),
+                    format!("Service {:02}", index + 1).into(),
+                    REGIONS[index % REGIONS.len()].into(),
+                    STATUS[index % STATUS.len()].into(),
+                    ((index * 7) % 100).to_string().into(),
+                ]
+            })
+            .collect();
+        Self { rows, tick: 0 }
+    }
+
+    pub fn advance(&mut self) {
+        self.tick += 1;
+        for (index, row) in self.rows.iter_mut().take(12).enumerate() {
+            row[4] = ((index * 7 + self.tick) % 100).to_string().into();
+        }
+    }
+
+    pub fn render(&self, selected: usize) -> Div {
+        let sidebar = div()
+            .w(px(160.0))
+            .p(px(16.0))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x202c39))
+            .children(NAVIGATION.map(|name| div().h(px(24.0)).child(name)));
+        let cards = div().flex().h(px(56.0)).flex_shrink_0().children(
+            ["Services / 100", "Regions / 4", "Queues / 12"]
+                .map(|label| div().flex_1().px(px(4.0)).bg(rgb(0x283848)).child(label)),
+        );
+        let header = div()
+            .flex()
+            .h(px(24.0))
+            .flex_shrink_0()
+            .bg(rgb(0x283848))
+            .children(HEADERS.map(|name| div().flex_1().px(px(4.0)).child(name)));
+        let rows = self.rows.iter().enumerate().map(|(index, cells)| {
+            div()
+                .flex()
+                .h(px(24.0))
+                .flex_shrink_0()
+                .when(index == selected, |row| row.bg(rgb(0x335c83)))
+                .children(cells.iter().map(|text| div().flex_1().child(text.clone())))
+        });
+        let main = div()
+            .flex_1()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(div().h(px(40.0)).flex_shrink_0().child("Service dashboard"))
+            .child(cards)
+            .child(header)
+            .children(rows);
+        div().size_full().flex().child(sidebar).child(main)
+    }
+}
