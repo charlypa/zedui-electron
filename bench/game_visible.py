@@ -17,7 +17,7 @@ import mss
 import numpy as np
 from Xlib import X, display, error
 
-from game import game_command, game_env
+from game import EXPECTED_STATE, game_command, game_env
 from run import CLOCK
 from visual import stop
 
@@ -38,7 +38,8 @@ def client_origin(conn, pid):
             if owner is None or int(owner.value[0]) != pid:
                 continue
             title = window.get_full_property(conn.intern_atom("_NET_WM_NAME"), X.AnyPropertyType)
-            if not title or bytes(title.value).decode() != "Brick Breaker":
+            net_name = bytes(title.value).decode(errors="replace") if title else ""
+            if "Brick Breaker" not in (net_name, window.get_wm_name()):
                 continue
             geom = window.get_geometry()
             if (geom.width, geom.height) != (640, 480):
@@ -168,8 +169,10 @@ def observe(app, trial, profile, hz, conn, screen):
         intervals = payload["frames_ms"]
         if len(intervals) != 360 or not all(math.isfinite(ms) and ms > 0 for ms in intervals):
             raise ValueError("invalid frame series")
-        if payload["state"]["steps"] != 420:
+        if payload["state"] != EXPECTED_STATE:
             raise ValueError("unexpected simulation state")
+        if abs(sum(intervals) / 1000 - (marks["done"] - marks["active"])) > .4:
+            raise ValueError("game callback intervals disagree with observer marker duration")
         return dict(app=app, trial=trial, client_origin=origin, observed_rgb=f"{gold:06x}",
                     callback_intervals=len(intervals),
                     callback_hz_instrumented=round(1000 / statistics.mean(intervals), 3),
