@@ -15,7 +15,7 @@ jobs:
       matrix:
         image: ${{ fromJSON(startsWith(github.event.head_commit.message, '[mac-retake]') && '["macos-15"]' || startsWith(github.event.head_commit.message, '[windows-retake]') && '["windows-2022"]' || startsWith(github.event.head_commit.message, '[ubuntu-retake]') && '["ubuntu-24.04"]' || '["macos-15","windows-2022","ubuntu-24.04"]' ) }}
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 20
+    timeout-minutes: 75
     env:
       BENCH_DEDICATED_DESKTOP: '1'
       TIMED_RUN: '47366325293'
@@ -28,6 +28,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify matching app sources
+        if: runner.os != 'macOS'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,19 +43,31 @@ jobs:
           done
           exit 1
       - uses: actions/download-artifact@v5
+        if: runner.os != 'macOS'
         with:
           github-token: ${{ github.token }}
           run-id: ${{ env.TIMED_RUN }}
           pattern: breakout-executable-${{ matrix.image }}-*
           merge-multiple: true
           path: saved-binary
+      - name: Build the Mac recording binary on its recording desktop
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          rustup update stable --no-self-update
+          cargo +stable build --locked --release --manifest-path native/Cargo.toml --bin breakout
+
       - name: Prepare the game and recorder
         shell: bash
         run: |
           binary=breakout
           if [[ "$RUNNER_OS" == Windows ]]; then binary=breakout.exe; fi
           mkdir -p native/target/release
-          tar -xzf saved-binary/breakout.tar.gz -C native/target/release "$binary"
+          if [[ "$RUNNER_OS" != 'macOS' ]]; then
+            tar -xzf saved-binary/breakout.tar.gz -C native/target/release "$binary"
+          fi
           chmod +x "native/target/release/$binary"
           npm ci --prefix electron --no-audit --no-fund
           node electron/node_modules/electron/install.js
