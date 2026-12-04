@@ -2,6 +2,11 @@ name: Desktop UI benchmark
 
 on:
   workflow_dispatch:
+    inputs:
+      blog_video:
+        description: Record blog footage only
+        type: boolean
+        default: false
   push:
     branches:
       - 'benchmark/**'
@@ -12,11 +17,12 @@ on:
       - 'bench/**'
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   measure:
-    name: Measure on ${{ matrix.image }}
+    name: ${{ (inputs.blog_video || startsWith(github.event.head_commit.message, '[blog-video]')) && 'Record blog video' || 'Measure' }} on ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
@@ -25,6 +31,8 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: '0'
+      BLOG_VIDEO: ${{ (inputs.blog_video || startsWith(github.event.head_commit.message, '[blog-video]')) && 'true' || 'false' }}
+      MEASURED_RUN: ${{ matrix.image == 'macos-15' && '47289026970' || '47288087767' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
@@ -56,8 +64,45 @@ jobs:
           sudo chown root:root electron/node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 electron/node_modules/electron/dist/chrome-sandbox
 
+      - name: Verify the measured native source for recording
+        id: measured
+        if: env.BLOG_VIDEO == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          measured_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MEASURED_RUN" --jq .head_sha)
+          git fetch --no-tags --depth=1 origin "$measured_sha"
+          git diff --exit-code "$measured_sha" HEAD -- native
+
+      - name: Retrieve the measured native binary
+        id: binary_download
+        if: steps.measured.outcome == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v5
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.MEASURED_RUN }}
+          pattern: gpui-executable-${{ matrix.image }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/measured-binary
+
+      - name: Prepare the measured executable
+        id: binary_ready
+        if: steps.binary_download.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p native/target/release
+          binary=gpui-bench
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then binary=gpui-bench.exe; fi
+          tar -xzf - -C native/target/release "$binary" < "$RUNNER_TEMP/measured-binary/gpui-bench.tar.gz"
+          test -s "native/target/release/$binary"
+          chmod +x "native/target/release/$binary"
+
       - name: Locate Windows SDK shader compiler
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.binary_ready.outcome != 'success'
         shell: pwsh
         run: |
           $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
@@ -66,7 +111,7 @@ jobs:
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
 
       - name: Check macOS Metal toolchain
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.binary_ready.outcome != 'success'
         run: |
           if ! xcrun -sdk macosx metal --version; then
             xcodebuild -downloadComponent MetalToolchain
@@ -74,10 +119,12 @@ jobs:
           fi
 
       - name: Set up Rust
+        if: steps.binary_ready.outcome != 'success'
         run: rustup update stable --no-self-update
 
       - name: Restore compiled Rust dependencies
         id: rust-cache
+        if: steps.binary_ready.outcome != 'success'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -90,10 +137,11 @@ jobs:
 
       - name: Build GPUI release
         id: build
+        if: steps.binary_ready.outcome != 'success'
         run: cargo +stable build --locked --release --manifest-path native/Cargo.toml
 
       - name: Save compiled Rust dependencies
-        if: steps.rust-cache.outputs.cache-hit != 'true'
+        if: steps.build.outcome == 'success' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -120,7 +168,7 @@ jobs:
           if-no-files-found: error
 
       - name: Record software and runner image
-        if: always()
+        if: ${{ always() && env.BLOG_VIDEO == 'false' }}
         shell: bash
         run: |
           mkdir -p results
@@ -135,7 +183,7 @@ jobs:
           } > results/environment.txt
 
       - name: Measure both apps on the X11 desktop
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        if: ${{ !cancelled() && env.BLOG_VIDEO == 'false' && runner.os == 'Linux' }}
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
           ZED_ALLOW_EMULATED_GPU: '1'
@@ -157,7 +205,7 @@ jobs:
           '
 
       - name: Measure both apps on the Windows desktop
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && env.BLOG_VIDEO == 'false' && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate | Format-List | Out-File results/display.txt
@@ -168,7 +216,7 @@ jobs:
           exit $timingStatus
 
       - name: Measure both apps on the macOS desktop
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && env.BLOG_VIDEO == 'false' && runner.os == 'macOS' }}
         run: |
           system_profiler SPDisplaysDataType > results/display.txt
           status=0
@@ -178,8 +226,63 @@ jobs:
           exit "$status"
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ always() && env.BLOG_VIDEO == 'false' }}
         with:
           name: benchmark-${{ matrix.image }}-${{ github.run_attempt }}
           path: results/
+          if-no-files-found: warn
+
+      - name: Record application windows for the blog
+        id: blog
+        if: env.BLOG_VIDEO == 'true'
+        shell: bash
+        run: |
+          # An empty working directory excludes recordings from previous commits.
+          mkdir -p "$RUNNER_TEMP/blog-recording"
+          cd "$RUNNER_TEMP/blog-recording"
+          if [[ "$RUNNER_OS" == 'Linux' ]]; then
+            export LIBGL_ALWAYS_SOFTWARE=1 ZED_ALLOW_EMULATED_GPU=1
+            xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- bash -eu -o pipefail -c '
+              unset WAYLAND_DISPLAY
+              openbox > "$RUNNER_TEMP/openbox-blog.log" 2>&1 &
+              for i in {1..40}; do
+                if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
+                sleep 0.1
+              done
+              python "$GITHUB_WORKSPACE/bench/blog_record.py" --output results
+            '
+          else
+            python "$GITHUB_WORKSPACE/bench/blog_record.py" --output results
+          fi
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          for app in ("gpui", "electron"):
+              directory = Path("results/blog")
+              clip = directory / f"{app}.mp4"
+              meta = json.loads((directory / f"{app}.json").read_text())
+              if not (clip.stat().st_size > 0 and meta.get("validated_video") == clip.name
+                      and meta.get("privacy_masked") is True and meta.get("input_visibly_confirmed") is True
+                      and meta.get("timeline") and len(meta.get("callback_s", [])) == 121):
+                  raise SystemExit(f"Recording verification failed for {app}")
+          PY
+
+      - name: Upload verified application footage
+        if: ${{ !cancelled() && env.BLOG_VIDEO == 'true' && steps.blog.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blog-video-${{ matrix.image }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/blog-recording/results/blog/gpui.mp4
+            ${{ runner.temp }}/blog-recording/results/blog/gpui.json
+            ${{ runner.temp }}/blog-recording/results/blog/electron.mp4
+            ${{ runner.temp }}/blog-recording/results/blog/electron.json
+          if-no-files-found: error
+
+      - name: Upload recording diagnostics
+        if: ${{ failure() && env.BLOG_VIDEO == 'true' && steps.blog.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blog-diagnostics-${{ matrix.image }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blog-recording/results/blog/*.json
           if-no-files-found: warn
