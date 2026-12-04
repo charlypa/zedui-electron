@@ -128,11 +128,11 @@ impl Board {
         })
     }
 
-    fn paint(&self, origin: Point<Pixels>, window: &mut Window) {
+    fn paint(&self, origin: Point<Pixels>, scale: f32, window: &mut Window) {
         let rect = |x: i32, y: i32, w: i32, h: i32| {
             Bounds::new(
-                origin + point(px(x as f32), px(y as f32)),
-                size(px(w as f32), px(h as f32)),
+                origin + point(px(x as f32 * scale), px(y as f32 * scale)),
+                size(px(w as f32 * scale), px(h as f32 * scale)),
             )
         };
         for (i, &alive) in self.bricks.iter().enumerate() {
@@ -147,7 +147,7 @@ impl Board {
                 rect(self.ball_x - 6, self.ball_y - 6, 12, 12),
                 rgb(0xfacc15),
             )
-            .corner_radii(px(6.0)),
+            .corner_radii(px(6.0 * scale)),
         );
     }
 }
@@ -176,7 +176,9 @@ impl FrameLog {
             return;
         }
         self.last_readout = Some(now);
-        let start = self.times.partition_point(|t| now - *t > Duration::from_millis(500));
+        let start = self
+            .times
+            .partition_point(|t| now - *t > Duration::from_millis(500));
         let elapsed = (now - self.times[start]).as_secs_f64();
         let count = self.times.len() - start - 1;
         self.fps = (elapsed > 0.).then(|| count as f64 / elapsed);
@@ -214,6 +216,7 @@ struct Game {
     previous: Option<Instant>,
     intervals: Vec<f64>,
     live_frames: FrameLog,
+    recording: bool,
 }
 
 impl Game {
@@ -232,6 +235,7 @@ impl Game {
             previous: None,
             intervals: Vec::with_capacity(MEASURED),
             live_frames: FrameLog::default(),
+            recording: env::var("BENCH_GAME_RECORDING").as_deref() == Ok("1"),
         }
     }
 
@@ -303,7 +307,7 @@ impl Game {
             let now = Instant::now();
             game.update(app, |game, cx| {
                 game.callback_pending = false;
-                if !game.replay {
+                if !game.replay || game.recording {
                     game.live_frames.record(now);
                 }
                 if game.replay && game.board.steps >= WARMUP {
@@ -334,7 +338,29 @@ impl Render for Game {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.schedule(window, cx);
         let board = self.board;
-        let hud = |x: f32, value: String| div().absolute().left(px(x)).top(px(10.)).child(value);
+        let viewport = window.viewport_size();
+        let scale = if self.recording {
+            (viewport.width / px(640.)).min(viewport.height / px(480.))
+        } else {
+            1.
+        };
+        let left = if self.recording {
+            (viewport.width - px(640. * scale)) * 0.5
+        } else {
+            px(0.)
+        };
+        let top = if self.recording {
+            (viewport.height - px(480. * scale)) * 0.5
+        } else {
+            px(0.)
+        };
+        let hud = |x: f32, value: String| {
+            div()
+                .absolute()
+                .left(left + px(x * scale))
+                .top(top + px(10. * scale))
+                .child(value)
+        };
         div()
             .id("game")
             .track_focus(&self.focus)
@@ -353,15 +379,32 @@ impl Render for Game {
             .size_full()
             .bg(rgb(0x121d32))
             .text_color(rgb(0xf8fafc))
-            .text_size(px(18.))
+            .text_size(px(18. * scale))
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, (), window, _| board.paint(bounds.origin, window),
+                    move |bounds, (), window, _| {
+                        board.paint(bounds.origin + point(left, top), scale, window)
+                    },
                 )
                 .size_full(),
             )
-            .child(hud(20., "Brick Breaker".into()))
+            .child(hud(
+                20.,
+                if self.recording {
+                    "GPUI"
+                } else {
+                    "Brick Breaker"
+                }
+                .into(),
+            ))
+            .when(self.recording, |view| {
+                let label = self
+                    .live_frames
+                    .fps
+                    .map_or_else(|| "— FPS".into(), |fps| format!("{fps:.1} FPS"));
+                view.child(hud(179., label))
+            })
             .when(!self.replay, |view| {
                 let label = self
                     .live_frames
@@ -392,10 +435,15 @@ fn main() {
             }
         })
         .detach();
+        let recording = env::var("BENCH_GAME_RECORDING").as_deref() == Ok("1");
         app.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                is_resizable: false,
+                window_bounds: Some(if recording {
+                    WindowBounds::Maximized(bounds)
+                } else {
+                    WindowBounds::Windowed(bounds)
+                }),
+                is_resizable: recording,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Brick Breaker".into()),
                     ..Default::default()

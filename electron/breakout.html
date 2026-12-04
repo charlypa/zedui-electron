@@ -9,6 +9,9 @@
     html, body { margin: 0; min-height: 100%; background: #121d32; }
     canvas { display: block; width: min(100%, 640px); height: auto; margin: 0 auto; touch-action: none; }
     .board { position: relative; width: min(100%, 640px); margin: auto; container-type: inline-size; }
+    .recording { height: 100vh; display: grid; place-items: center; overflow: hidden; }
+    .recording .board { width: min(100vw, 133.3333vh); }
+    .recording canvas { width: 100%; aspect-ratio: 4 / 3; }
     #fps { position: absolute; top: 1%; left: 28%; color: #d8eaff; background: #1c304c; border: 1px solid #526780; border-radius: 4px; padding: .25em .55em; font: 600 clamp(11px, 2.4cqw, 15px) system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer; }
     #fps:focus-visible { outline: 2px solid white; }
     p { max-width: 608px; margin: 12px auto; padding: 0 16px; color: #f8fafc; font: 16px system-ui, sans-serif; }
