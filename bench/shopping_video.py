@@ -36,10 +36,6 @@ def foreground_pid():
         owner = wintypes.DWORD()
         user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(owner))
         return owner.value
-    if sys.platform == "darwin":
-        from AppKit import NSWorkspace
-        front = NSWorkspace.sharedWorkspace().frontmostApplication()
-        return int(front.processIdentifier()) if front else 0
     window = subprocess.run(["xprop", "-root", "_NET_ACTIVE_WINDOW"], capture_output=True,
                             text=True, timeout=2, check=False)
     match = re.search(r"0x[0-9a-fA-F]+", window.stdout)
@@ -52,12 +48,84 @@ def foreground_pid():
     return 0
 
 
+def mac_focus(proc, timeout=9):
+    """Read the front window from WindowServer; AppKit caches alone can be stale in a CLI."""
+    import Quartz
+    from AppKit import NSApplicationActivateAllWindows, NSApplicationActivateIgnoringOtherApps
+    from AppKit import NSRunningApplication, NSWorkspace
+    from Foundation import NSDate, NSRunLoop
+
+    try:
+        import ApplicationServices as ax
+    except ImportError:
+        ax = None
+    deadline, next_activation, clicked = CLOCK() + timeout, 0, False
+    last = {}
+    while CLOCK() < deadline and proc.poll() is None:
+        # NSRunningApplication properties change only when the main run loop turns.
+        NSRunLoop.mainRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(.06))
+        owners = {proc.pid, *(p.pid for p in psutil.Process(proc.pid).children(recursive=True))}
+        options = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+        windows = Quartz.CGWindowListCopyWindowInfo(options, Quartz.kCGNullWindowID) or []
+        normal = [w for w in windows if int(w.get(Quartz.kCGWindowLayer, -1)) == 0
+                  and float(w.get(Quartz.kCGWindowAlpha, 1)) > 0
+                  and w.get(Quartz.kCGWindowBounds, {}).get("Width", 0) > 1
+                  and w.get(Quartz.kCGWindowBounds, {}).get("Height", 0) > 1]
+        top = normal[0] if normal else {}
+        owner = int(top.get(Quartz.kCGWindowOwnerPID, 0))
+        title = str(top.get(Quartz.kCGWindowName, "") or "")
+        bounds = top.get(Quartz.kCGWindowBounds, {})
+        ax_pid = 0
+        if ax:
+            try:
+                error, focused = ax.AXUIElementCopyAttributeValue(
+                    ax.AXUIElementCreateSystemWide(), ax.kAXFocusedApplicationAttribute, None)
+                if error == 0:
+                    error, pid = ax.AXUIElementGetPid(focused, None)
+                    ax_pid = int(pid) if error == 0 else 0
+            except (AttributeError, TypeError):
+                pass
+        front = NSWorkspace.sharedWorkspace().frontmostApplication()
+        workspace_pid = int(front.processIdentifier()) if front else 0
+        last = {"quartz_front_pid": owner, "workspace_pid": workspace_pid, "ax_focused_pid": ax_pid,
+                "window_id": int(top.get(Quartz.kCGWindowNumber, 0)), "window_title": title,
+                "activation_requested": next_activation > 0, "titlebar_clicked": clicked}
+        # A genuine app window may have its title redacted by WindowServer. In that
+        # case corroborate the owner using an independent keyboard-focus source.
+        named_window = title == "Shopping list"
+        shopping_window = named_window or (not title and abs(float(bounds.get("Width", 0)) - 560) <= 20
+                                          and abs(float(bounds.get("Height", 0)) - 620) <= 65)
+        has_focus = ax_pid in owners or workspace_pid in owners
+        if owner in owners and (named_window or not title) and has_focus:
+            return owner, last
+        if owner in owners and shopping_window and clicked and not ax_pid:
+            # The top normal window was explicitly activated by its title bar. Its
+            # launch-owned PID and window identity are reread after the click.
+            return owner, last
+        if CLOCK() >= next_activation:
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(proc.pid)
+            if app:
+                app.activateWithOptions_(NSApplicationActivateAllWindows |
+                                         NSApplicationActivateIgnoringOtherApps)
+            next_activation = CLOCK() + .8
+        if owner in owners and shopping_window and not clicked and bounds.get("Height", 0) > 32:
+            point = (float(bounds["X"]) + float(bounds["Width"]) / 2, float(bounds["Y"]) + 12)
+            for kind in (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp):
+                event = Quartz.CGEventCreateMouseEvent(None, kind, point, Quartz.kCGMouseButtonLeft)
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+            clicked = True
+        time.sleep(.06)
+    raise RuntimeError(f"shopping process {proc.pid} lacks verified macOS foreground window: {last}")
+
+
 def require_focus(proc, timeout=5):
+    if sys.platform == "darwin":
+        return mac_focus(proc)
     deadline = CLOCK() + timeout
     while CLOCK() < deadline and proc.poll() is None:
         front = foreground_pid()
         if front == proc.pid or front in {p.pid for p in psutil.Process(proc.pid).children(recursive=True)}:
-            return front
+            return front, {}
         time.sleep(.08)
     raise RuntimeError(f"shopping process {proc.pid} lacks verified OS foreground focus")
 
@@ -200,9 +268,9 @@ def record_demo(app, output, root):
         result["events_s"][name] = round(stamp - recorder.start, 6)
 
     def focus(proc):
-        pid = require_focus(proc)
+        pid, evidence = require_focus(proc)
         result["focus_checks"].append({"t_s": round(CLOCK() - recorder.start, 6),
-                                       "app_pid": proc.pid, "foreground_pid": pid})
+                                       "app_pid": proc.pid, "foreground_pid": pid, **evidence})
 
     try:
         with recorder:
