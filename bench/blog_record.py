@@ -105,10 +105,16 @@ def record(app, output, meta):
     idle, active = set(), set()
     previous = neutral
     captured = written = visible = 0
+    desktop = os.environ.get("BENCH_DEDICATED_DESKTOP") == "1"
     with mss.mss() as screen:
         monitor = screen.monitors[1]
+        size = (monitor['width'], monitor['height']) if desktop else (WIDTH, HEIGHT)
+        if desktop:
+            meta.update(privacy_masked=False, dedicated_desktop=True, video_size=list(size),
+                        content_rect=[0, 0, *size])
+            previous = bytes(size[0] * size[1] * 4)
         encoder = imageio_ffmpeg.write_frames(
-            str(target), (WIDTH, HEIGHT), fps=FPS, pix_fmt_in="bgra", pix_fmt_out="yuv420p",
+            str(target), size, fps=FPS, pix_fmt_in="bgra", pix_fmt_out="yuv420p",
             codec="libx264", quality=None, macro_block_size=1,
             output_params=["-preset", "veryfast", "-crf", "17", "-threads", "2",
                            "-movflags", "+faststart"])
@@ -118,8 +124,7 @@ def record(app, output, meta):
             start = CLOCK()
             while CLOCK() - start < 45:
                 time.sleep(max(0, start + written / FPS - CLOCK()))
-                # The complete desktop stays in memory; the encoder receives only a
-                # validated dashboard interior or a flat neutral frame.
+                # Full-screen capture is an explicit mode for isolated benchmark desktops.
                 frame = np.asarray(screen.grab(monitor))
                 now = CLOCK()
                 elapsed = now - start
@@ -153,7 +158,7 @@ def record(app, output, meta):
                 while written < slot:
                     encoder.send(previous)
                     written += 1
-                previous = content if content is not None else neutral
+                previous = frame.tobytes() if desktop else (content if content is not None else neutral)
                 encoder.send(previous)
                 written += 1
                 captured += 1

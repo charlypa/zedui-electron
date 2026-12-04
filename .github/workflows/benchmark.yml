@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: '0'
+      BENCH_DEDICATED_DESKTOP: ${{ startsWith(github.event.head_commit.message, '[blog-video] Desktop view') && '1' || '0' }}
       BLOG_VIDEO: ${{ (inputs.blog_video || startsWith(github.event.head_commit.message, '[blog-video]')) && 'true' || 'false' }}
       MEASURED_RUN: ${{ matrix.image == 'macos-15' && '47289026970' || '47288087767' }}
     steps:
@@ -60,7 +61,7 @@ jobs:
             libxcb-xkb-dev libxkbcommon-x11-dev libxkbcommon-dev libxkbfile-dev \
             libvulkan-dev mesa-vulkan-drivers vulkan-tools \
             libgtk-3-0t64 libnss3 libgbm1 libatk-bridge2.0-0t64 \
-            xvfb xauth dbus-x11 openbox x11-xserver-utils fonts-dejavu-core
+            xvfb xauth dbus-x11 openbox x11-xserver-utils fonts-dejavu-core feh ubuntu-wallpapers tint2
           sudo chown root:root electron/node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 electron/node_modules/electron/dist/chrome-sandbox
 
@@ -249,20 +250,26 @@ jobs:
                 if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
                 sleep 0.1
               done
+              if [[ "$BENCH_DEDICATED_DESKTOP" == 1 ]]; then
+                wall=$(find /usr/share/backgrounds -maxdepth 1 -type f | head -1)
+                if [[ -n "$wall" ]]; then feh --no-fehbg --bg-fill "$wall"; fi
+                tint2 > "$RUNNER_TEMP/panel.log" 2>&1 &
+                sleep 1
+              fi
               python "$GITHUB_WORKSPACE/bench/blog_record.py" --output results
             '
           else
             python "$GITHUB_WORKSPACE/bench/blog_record.py" --output results
           fi
           python - <<'PY'
-          import json
+          import json, os
           from pathlib import Path
           for app in ("gpui", "electron"):
               directory = Path("results/blog")
               clip = directory / f"{app}.mp4"
               meta = json.loads((directory / f"{app}.json").read_text())
               if not (clip.stat().st_size > 0 and meta.get("validated_video") == clip.name
-                      and meta.get("privacy_masked") is True and meta.get("input_visibly_confirmed") is True
+                      and (meta.get("dedicated_desktop") is True if os.environ.get("BENCH_DEDICATED_DESKTOP") == "1" else meta.get("privacy_masked") is True) and meta.get("input_visibly_confirmed") is True
                       and meta.get("timeline") and len(meta.get("callback_s", [])) == 121):
                   raise SystemExit(f"Recording verification failed for {app}")
           PY
