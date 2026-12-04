@@ -38,14 +38,36 @@ ipcMain.on('benchmark-marker', async (event, marker, payload) => {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   const shopping = process.env.BENCH_SCENE === 'shopping';
+  const breakout = process.env.BENCH_SCENE === 'breakout';
+  const scene = shopping
+    ? { title: 'Shopping list', width: 560, height: 620, color: '#f7f6ef', preload: 'shopping-preload.cjs' }
+    : breakout
+      ? { title: 'Brick Breaker', width: 640, height: 480, color: '#121d32', preload: 'breakout-preload.cjs' }
+      : { title: 'UI Benchmark', width: 960, height: 720, color: '#19212b', preload: 'preload.cjs' };
   window = new BrowserWindow({
-    title: shopping ? 'Shopping list' : 'UI Benchmark',
-    width: shopping ? 560 : 960,
-    height: shopping ? 620 : 720,
+    title: scene.title,
+    width: scene.width,
+    height: scene.height,
     useContentSize: true,
-    backgroundColor: shopping ? '#f7f6ef' : '#19212b',
-    webPreferences: { preload: path.join(__dirname, shopping ? 'shopping-preload.cjs' : 'preload.cjs') }
+    resizable: !breakout,
+    backgroundColor: scene.color,
+    webPreferences: { preload: path.join(__dirname, scene.preload) }
   });
+  if (breakout) {
+    ipcMain.on('game-marker', async (event, marker, payload) => {
+      if (event.sender !== window.webContents) return;
+      if (marker === 'ready' || marker === 'active') {
+        process.stdout.write('GAME ' + marker + '\n');
+      } else if (marker === 'result') {
+        process.stdout.write('GAME done\n');
+        payload.gpu = await gpuDiagnostics();
+        process.stdout.write('GAME result ' + JSON.stringify(payload) + '\n', () => app.quit());
+      }
+    });
+    const replay = process.env.BENCH_GAME === '1' ? '1' : '0';
+    window.loadFile(path.join(__dirname, 'breakout.html'), { query: { replay } });
+    return;
+  }
   if (shopping) {
     require('./shopping-store.cjs').register(window, gpuDiagnostics);
     window.loadFile(path.join(__dirname, 'shopping.html'));
