@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJSON(startsWith(github.event.head_commit.message, '[mac-retake]') && '["macos-15"]' || '["macos-15","windows-2022","ubuntu-24.04"]') }}
+        image: ${{ fromJSON(startsWith(github.event.head_commit.message, '[mac-retake]') && '["macos-15"]' || startsWith(github.event.head_commit.message, '[windows-retake]') && '["windows-2022"]' || '["macos-15","windows-2022","ubuntu-24.04"]' ) }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 15
     env:
@@ -59,16 +59,15 @@ jobs:
           npm ci --prefix electron --no-audit --no-fund
           node electron/node_modules/electron/install.js
           python -m pip install psutil==7.1.3 pynput==1.8.1 mss==10.1.0 numpy==2.2.6 imageio-ffmpeg==0.6.0 pillow
-      - name: Minimize the CI console on the dedicated Windows desktop
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Add-Type -Name Window -Namespace Film -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);'
-          Get-Process -Name WindowsTerminal,OpenConsole,conhost,pwsh,powershell -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | ForEach-Object { [void][Film.Window]::ShowWindowAsync($_.MainWindowHandle, 6) }
-          exit 0
       - name: Record the hosted Mac and Windows desktops
         if: runner.os != 'Linux'
-        run: python bench/shopping_video.py --output shopping-video
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then
+            powershell.exe -NoProfile -Command '(New-Object -ComObject Shell.Application).MinimizeAll()'
+            sleep 1
+          fi
+          python bench/shopping_video.py --output shopping-video
       - name: Record the hosted Ubuntu desktop
         if: runner.os == 'Linux'
         env:
