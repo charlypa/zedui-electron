@@ -39,6 +39,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   const shopping = process.env.BENCH_SCENE === 'shopping';
   const breakout = process.env.BENCH_SCENE === 'breakout';
+  const recording = breakout && process.env.BENCH_GAME_RECORDING === '1';
   const scene = shopping
     ? { title: 'Shopping list', width: 560, height: 620, color: '#f7f6ef', preload: 'shopping-preload.cjs' }
     : breakout
@@ -49,7 +50,7 @@ app.whenReady().then(() => {
     width: scene.width,
     height: scene.height,
     useContentSize: true,
-    resizable: !breakout,
+    resizable: !breakout || recording,
     backgroundColor: scene.color,
     webPreferences: { preload: path.join(__dirname, scene.preload) }
   });
@@ -64,8 +65,9 @@ app.whenReady().then(() => {
         process.stdout.write('GAME result ' + JSON.stringify(payload) + '\n', () => app.quit());
       }
     });
+    if (recording) window.maximize();
     const replay = process.env.BENCH_GAME === '1' ? '1' : '0';
-    window.loadFile(path.join(__dirname, 'breakout.html'), { query: { replay } });
+    window.loadFile(path.join(__dirname, 'breakout.html'), { query: { replay, recording: recording ? '1' : '0' } });
     return;
   }
   if (shopping) {

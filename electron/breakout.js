@@ -1,4 +1,6 @@
 const replay = !!window.gameBench && new URLSearchParams(window.location.search).get('replay') === '1';
+const recording = replay && new URLSearchParams(window.location.search).get('recording') === '1';
+if (recording) document.body.classList.add('recording');
 const game = new BrickBreaker();
 const canvas = document.querySelector('canvas');
 const scale = window.devicePixelRatio || 1;
@@ -17,7 +19,8 @@ function draw() {
   ctx.fillStyle = '#f8fafc';
   ctx.font = '18px system-ui, sans-serif';
   ctx.textBaseline = 'top';
-  ctx.fillText('Brick Breaker', 20, 10);
+  ctx.fillText(recording ? 'Electron' : 'Brick Breaker', 20, 10);
+  if (recording) ctx.fillText(frameReadout + ' FPS', 179, 10);
   ctx.fillText('Bricks: ' + game.bricksHit, 356, 10);
   ctx.fillText('Misses: ' + game.misses, 490, 10);
   ctx.fillRect(game.paddleX, PADDLE_Y, PADDLE_WIDTH, 12);
@@ -57,10 +60,54 @@ if (!replay) {
   });
 }
 
+const fpsButton = document.querySelector('#fps');
+const updateTimes = [];
+let nextReadout = 0;
+let frameReadout = '—';
+
+function trackUpdate(now) {
+  updateTimes.push(now);
+  while (updateTimes[0] < now - 10000) updateTimes.shift();
+  if (now < nextReadout) return;
+  nextReadout = now + 250;
+  const start = updateTimes.findIndex(t => t >= now - 500);
+  const count = updateTimes.length - start - 1;
+  const elapsed = now - updateTimes[start];
+  frameReadout = elapsed > 0 ? (1000 * count / elapsed).toFixed(1) : '—';
+  if (!recording) fpsButton.textContent = frameReadout + ' FPS ↓';
+}
+
+function saveFrameTimings() {
+  if (updateTimes.length < 2) return;
+  const frames = updateTimes.slice(1).map((t, i) => t - updateTimes[i]);
+  const elapsed = updateTimes.at(-1) - updateTimes[0];
+  if (elapsed <= 0) return;
+  const report = { source: window.gameBench ? 'electron' : 'browser', metric: 'game_updates',
+    average_updates_per_s: 1000 * frames.length / elapsed, duration_ms: elapsed, frames_ms: frames };
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'brick-breaker-' + report.source + '-frames.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+if (!replay) {
+  fpsButton.hidden = false;
+  fpsButton.addEventListener('click', saveFrameTimings);
+  window.addEventListener('keydown', event => {
+    if (event.key.toLowerCase() === 'f' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      saveFrameTimings();
+    }
+  });
+}
+
 const intervals = [];
 let previous;
 function tick() {
   const now = performance.now();
+  if (!replay || recording) trackUpdate(now);
   const direction = pointerTarget === null
     ? Number(held.has('ArrowRight')) - Number(held.has('ArrowLeft'))
     : clamp((pointerTarget - game.paddleX) / 7, -1, 1);
@@ -78,6 +125,17 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
+if (recording) {
+  const resize = () => {
+    const width = Math.min(innerWidth, innerHeight * 4 / 3);
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(width * .75 * scale);
+    ctx.setTransform(canvas.width / 640, 0, 0, canvas.height / 480, 0, 0);
+    draw();
+  };
+  window.addEventListener('resize', resize);
+  resize();
+}
 draw();
 requestAnimationFrame(() => requestAnimationFrame(() => {
   window.gameBench?.ready();

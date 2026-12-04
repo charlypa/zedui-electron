@@ -1,6 +1,5 @@
-"""Record a Brick Breaker replay and caption it with telemetry from the same run."""
+"""Record a maximized Brick Breaker replay with FPS drawn by the game."""
 import argparse
-from bisect import bisect_right
 import json
 import math
 import os
@@ -17,22 +16,12 @@ import time
 import imageio_ffmpeg as ffmpeg
 import mss
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
 
 from game import EXPECTED_STATE, game_command, game_env
 from run import CLOCK, process_sample
 from visual import stop
 
 FPS = 30
-
-
-def footer_font(size):
-    for file in ("/System/Library/Fonts/Supplemental/Arial.ttf",
-                 Path(os.getenv("SystemRoot", "C:/Windows")) / "Fonts/segoeui.ttf",
-                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
-        if Path(file).is_file():
-            return ImageFont.truetype(str(file), size)
-    return ImageFont.load_default(size=size)
 
 
 def encoder(path, width, height, pixels):
@@ -53,7 +42,13 @@ def game_visible(bgra):
         counts = match.sum(axis=1)
         if counts.max() < 24:
             return False
-        rows.append(int(np.argmax(counts)))
+        row = int(np.argmax(counts))
+        if len(rows) == 0:
+            xs = np.flatnonzero(match[row])
+            expected_board_width = min(image.shape[1], image.shape[0] * 4 / 3)
+            if xs[-1] - xs[0] < expected_board_width * .74:
+                return False
+        rows.append(row)
     return all(a < b for a, b in zip(rows, rows[1:]))
 
 
@@ -67,6 +62,7 @@ def read_events(proc, events):
 
 def capture(app, profile, temp, meta):
     args, env = game_command(app), game_env(profile)
+    env["BENCH_GAME_RECORDING"] = "1"
     events = queue.Queue()
     proc = reader = None
     samples = meta["samples"] = []
@@ -164,54 +160,6 @@ def capture(app, profile, temp, meta):
                 mean_callbacks_per_second=1000 / statistics.mean(frames))
 
 
-def caption(app, source, target, meta):
-    w, h = meta["raw_size"]
-    footer_h = max(48, min(72, round(w * .052))) // 2 * 2
-    samples, events = meta["samples"], meta["events_s"]
-    sample_times = [r["t_s"] for r in samples]
-    cumulative = np.r_[0., np.cumsum(meta["frames_ms"]) / 1000.]
-    callbacks = (events["done"] - cumulative[-1] + cumulative).tolist()
-    meta["callback_s"] = callbacks
-    times = meta["events_s"]
-    label = "GPUI" if app == "gpui" else "Electron"
-    font = footer_font(max(15, min(24, w // 54)))
-    reader = ffmpeg.read_frames(str(source), pix_fmt="rgb24")
-    next(reader)
-    writer = encoder(target, w, h + footer_h, "rgb24")
-    try:
-        count = 0
-        for count, pixels in enumerate(reader, start=1):
-            stamp = (count - 1) / FPS
-            phase = ("Desktop" if stamp < times["launch"] else "Opening" if stamp < times["ready"]
-                     else "Ready" if stamp < times["ready"] + 1.5 else "Warm-up" if stamp < times["active"]
-                     else "Replay" if stamp < times["done"] else "Complete")
-            ix = bisect_right(sample_times, stamp) - 1
-            sample = samples[ix] if ix >= 0 and stamp <= events["done"] else {}
-            cpu, rss = sample.get("cpu_pct_one_core"), sample.get("rss_mib")
-            first, last = max(0, bisect_right(callbacks, stamp - .5) - 1), bisect_right(callbacks, stamp) - 1
-            rate = ((last - first) / (callbacks[last] - callbacks[first]) if last > first else None)
-            if stamp >= times["done"]:
-                rate = meta["mean_callbacks_per_second"]
-            cpu_text = f"{cpu:.0f}%" if cpu is not None else "—"
-            rss_text = f"{rss:.0f} MiB" if rss is not None else "—"
-            rate_text = f"{rate:.1f}/s" if rate is not None else "—"
-            canvas = Image.new("RGB", (w, h+footer_h), "#14212f")
-            canvas.paste(Image.frombytes("RGB", (w,h), pixels), (0,0))
-            draw = ImageDraw.Draw(canvas)
-            draw.text((16, h + footer_h // 2), f"{label}  ·  {phase}", font=font, fill="white", anchor="lm")
-            draw.text((w-16, h + footer_h // 2),
-                      f"CPU {cpu_text}    RSS {rss_text}    Frame callbacks {rate_text}",
-                      font=font, fill="#c5f0e7", anchor="rm")
-            writer.send(canvas.tobytes())
-        if count != meta["video_frames"]:
-            raise ValueError("decoded frame count disagrees with capture")
-    finally:
-        writer.close()
-        reader.close()
-    meta.update(video_size=[w,h+footer_h], capture_fps=FPS,
-                footer="Same-run process-tree RSS and CPU (100% = one core); rolling 0.5s callback rate, overall mean after completion")
-
-
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", type=Path, required=True)
@@ -224,11 +172,10 @@ def main():
         root = Path(dirname)
         for app in ("gpui", "electron"):
             meta = dict(app=app, system=platform.platform())
-            raw = root / (app + ".mp4")
             temp = opts.output / (app + ".partial.mp4")
             try:
-                capture(app, root / "profile", raw, meta)
-                caption(app, raw, temp, meta)
+                capture(app, root / "profile", temp, meta)
+                meta.update(video_size=meta["raw_size"], capture_fps=FPS, fps_source="Drawn live by the maximized game")
                 dest = opts.output / (app + ".mp4")
                 temp.replace(dest)
                 meta["validated_video"] = dest.name

@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 20
     env:
       BENCH_DEDICATED_DESKTOP: '1'
-      TIMED_RUN: '47309955606'
+      TIMED_RUN: '47366325293'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
@@ -89,7 +89,7 @@ jobs:
             python bench/game_video.py --output game-video
           '
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: always()
         with:
           name: game-video-${{ matrix.image }}-${{ github.run_attempt }}
           path: game-video/
