@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJSON(endsWith(github.ref_name, '-macos-only') && '["macos-15"]' || '["ubuntu-24.04","windows-2022","macos-15"]') }}
+        image: ${{ fromJSON(endsWith(github.ref_name, '-macos-only') && '["macos-15"]' || endsWith(github.ref_name, '-windows-only') && '["windows-2022"]' || '["ubuntu-24.04","windows-2022","macos-15"]') }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 120
     env:
@@ -238,6 +238,10 @@ jobs:
         if: env.BLOG_VIDEO == 'true'
         shell: bash
         run: |
+          if [[ "$RUNNER_OS" == 'Windows' && "$BENCH_DEDICATED_DESKTOP" == 1 ]]; then
+            powershell.exe -NoProfile -Command '(New-Object -ComObject Shell.Application).MinimizeAll()'
+            sleep 1
+          fi
           # An empty working directory excludes recordings from previous commits.
           mkdir -p "$RUNNER_TEMP/blog-recording"
           cd "$RUNNER_TEMP/blog-recording"
