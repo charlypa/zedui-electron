@@ -96,7 +96,10 @@ def replay(app, trial, profile):
                     open_ms=1000*(marks["ready"]-start), game_cpu_pct_one_core=100*cpu_seconds/(end-begin),
                     idle_rss_mib=statistics.median(idle_mem), game_rss_mib=statistics.median(s[1] for s in playing),
                     sampled_peak_rss_mib=max(s[1] for s in playing), resource_samples=len(playing),
-                    cpu_window_seconds=end-begin)
+                    cpu_window_seconds=end-begin,
+                    markers_s={label: t-start for label, t in marks.items()},
+                    resource_timeline=[dict(t_s=t-start, rss_mib=mem, cpu_seconds_by_pid=cpu)
+                                       for t, mem, cpu in samples])
     finally:
         stop(proc)
         reader.join(timeout=2)
